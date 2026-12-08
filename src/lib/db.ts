@@ -1,30 +1,61 @@
-import { Client } from "pg";
+import { Pool, type PoolClient } from "pg";
 import { seed } from "./seed";
 import { mkdirSync } from "fs";
 
-let client: Client | null = null;
-let initialized = false;
+type DbClient = Pick<Pool, "query">;
 
-export async function getDb(): Promise<Client> {
-  if (client && initialized) return client;
+const globalForDb = globalThis as unknown as {
+  dbInstance?: DbClient;
+  dbInitPromise?: Promise<DbClient>;
+};
 
-  if (process.env.DATABASE_URL) {
-    client = new Client({ connectionString: process.env.DATABASE_URL });
-    await client.connect();
-  } else {
-    mkdirSync("./.data/pglite", { recursive: true });
-    const { PGlite } = await import("@electric-sql/pglite");
-    const pglite = new PGlite("./.data/pglite");
-    client = pglite as unknown as Client;
+export async function getDb(): Promise<DbClient> {
+  if (globalForDb.dbInstance) return globalForDb.dbInstance;
+  if (globalForDb.dbInitPromise) return globalForDb.dbInitPromise;
+
+  globalForDb.dbInitPromise = (async () => {
+    let db: DbClient;
+
+    if (process.env.DATABASE_URL) {
+      const isLocal =
+        process.env.DATABASE_URL.includes("localhost") ||
+        process.env.DATABASE_URL.includes("127.0.0.1");
+
+      const pool = new Pool({
+        connectionString: process.env.DATABASE_URL,
+        ssl: isLocal ? false : { rejectUnauthorized: false },
+        max: 10,
+        idleTimeoutMillis: 30000,
+        connectionTimeoutMillis: 10000,
+      });
+
+      pool.on("error", (err) => {
+        console.error("Unexpected PostgreSQL pool error:", err);
+      });
+
+      db = pool;
+    } else {
+      mkdirSync("./.data/pglite", { recursive: true });
+      const { PGlite } = await import("@electric-sql/pglite");
+      const pglite = new PGlite("./.data/pglite");
+      db = pglite as unknown as DbClient;
+    }
+
+    await migrate(db);
+    await seed(db as unknown as PoolClient);
+    globalForDb.dbInstance = db;
+    return db;
+  })();
+
+  try {
+    return await globalForDb.dbInitPromise;
+  } catch (err) {
+    globalForDb.dbInitPromise = undefined;
+    throw err;
   }
-
-  await migrate(client);
-  await seed(client);
-  initialized = true;
-  return client;
 }
 
-async function migrate(db: Client) {
+async function migrate(db: DbClient) {
   await db.query(`
     CREATE TABLE IF NOT EXISTS akun (
       id            TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
