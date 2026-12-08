@@ -38,21 +38,17 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // 2. Cek jadwal sesi dan status terkunci
+  // 2. Cek jadwal sesi
   const {
     rows: [sesi],
   } = await db.query<{
     mulai: string | null;
     selesai: string | null;
     boleh_ubah: boolean;
-    terkunci: boolean;
-  }>(`SELECT mulai, selesai, boleh_ubah, terkunci FROM sesi WHERE id = 'singleton'`);
+  }>(`SELECT mulai, selesai, boleh_ubah FROM sesi WHERE id = 'singleton'`);
 
-  if (!sesi || sesi.terkunci) {
-    return NextResponse.json(
-      { error: "Sesi voting sedang dikunci oleh panitia" },
-      { status: 400 }
-    );
+  if (!sesi) {
+    return NextResponse.json({ error: "Konfigurasi sesi tidak ditemukan" }, { status: 500 });
   }
 
   const now = new Date();
